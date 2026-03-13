@@ -1,0 +1,80 @@
+static_resources:
+  listeners:
+  - name: main
+    address:
+      socket_address:
+        address: 0.0.0.0
+        port_value: 10000
+
+    filter_chains:
+    - filters:
+      - name: envoy.filters.network.http_connection_manager
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+          stat_prefix: ingress_http
+          codec_type: AUTO
+
+          route_config:
+            name: local_route
+            virtual_hosts:
+            - name: local_service
+              domains: ["*"]
+              routes:
+              - match:
+                  prefix: "/api/"
+                route:
+                  cluster: admin_api_cluster
+              - match:
+                  prefix: "/"
+                route:
+                  cluster: backend_service
+
+          http_filters:
+          - name: envoy.filters.http.wasm
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
+              config:
+                name: "rust_waf_filter"
+                root_id: "rust_waf_filter"
+                fail_open: true
+                configuration:
+                  "@type": type.googleapis.com/google.protobuf.StringValue
+                  value: |
+                    BLOCK: x-forwarded-host, x-host, x-forwarded-server, x-http-host-override, forwarded, x-original-url, x-rewrite-url, x-url, x-http-method-override, x-forwarded-prefix, x-forwarded-ssl, front-end-https, x-real-ip
+                    STRIP: x-powered-by, server, x-generator, via, x-amz-cf-id
+                    RATE_LIMIT: 10
+                vm_config:
+                  runtime: "envoy.wasm.runtime.v8"
+                  code:
+                    local:
+                      filename: "/etc/envoy/waf.wasm"
+
+          - name: envoy.filters.http.router
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+
+  clusters:
+  - name: backend_service
+    connect_timeout: 5s
+    type: STRICT_DNS
+    load_assignment:
+      cluster_name: backend_service
+      endpoints:
+      - lb_endpoints:
+        - endpoint:
+            address:
+              socket_address:
+                address: backend
+                port_value: 80
+  - name: admin_api_cluster
+    connect_timeout: 5s
+    type: STRICT_DNS
+    load_assignment:
+      cluster_name: admin_api_cluster
+      endpoints:
+      - lb_endpoints:
+        - endpoint:
+            address:
+              socket_address:
+                address: admin-api
+                port_value: 8000
